@@ -1,0 +1,14 @@
+[Unit]
+Description=Intel GPU Monitor Backend
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/igpu-collector
+Restart=always
+RestartSec=5
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

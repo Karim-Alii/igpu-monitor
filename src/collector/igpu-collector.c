@@ -22,6 +22,9 @@
 #else
 #define DBG_PRINT(fmt, ...)
 #endif
+// Add after the includes section
+#define OUTPUT_FILE "/tmp/igpu_monitor.json"
+#define OUTPUT_FILE_TMP "/tmp/igpu_monitor.json.tmp"
 
 static volatile sig_atomic_t keep_running = 1;
 
@@ -323,7 +326,30 @@ static void cleanup(void) {
         }
     }
 }
+static void write_json_output(int utilizations[ENGINE_MAX], double power[POWER_MAX]) {
+    FILE *fp = fopen(OUTPUT_FILE_TMP, "w");
+    if (!fp) {
+        return;
+    }
 
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"timestamp\": %ld,\n", time(NULL));
+    fprintf(fp, "  \"engines\": {\n");
+    fprintf(fp, "    \"Render\": %d,\n", utilizations[ENGINE_RENDER]);
+    fprintf(fp, "    \"Blitter\": %d,\n", utilizations[ENGINE_BLITTER]);
+    fprintf(fp, "    \"Video\": %d\n", utilizations[ENGINE_VIDEO]);
+    fprintf(fp, "  },\n");
+    fprintf(fp, "  \"power\": {\n");
+    fprintf(fp, "    \"GPU\": %.2f,\n", power[POWER_GPU]);
+    fprintf(fp, "    \"Package\": %.2f\n", power[POWER_PKG]);
+    fprintf(fp, "  }\n");
+    fprintf(fp, "}\n");
+
+    fclose(fp);
+
+    // Atomic rename
+    rename(OUTPUT_FILE_TMP, OUTPUT_FILE);
+}
 int main(void) {
     printf("=== Intel GPU + Power Monitor (Enhanced) ===\n");
     printf("GPU Engine Utilization + RAPL Power via Perf\n\n");
@@ -359,6 +385,8 @@ int main(void) {
                    utilizations[ENGINE_VIDEO],
                    power_watts[POWER_GPU],
                    power_watts[POWER_PKG]);
+            // In main(), inside the while loop, after the printf, add:
+            write_json_output(utilizations, power_watts);
             fflush(stdout);
         }
     }
