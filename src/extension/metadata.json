@@ -1,0 +1,7 @@
+{
+  "uuid": "intel-gpu@local.test",
+  "name": "Intel GPU Monitor",
+  "description": "Display Intel GPU utilization and power consumption",
+  "shell-version": ["42", "43", "44", "45", "46"],
+  "version": 1
+}
