@@ -1,5 +1,5 @@
 // Created by karim-ali on 11/17/25.
-// Enhanced with RAPL power monitoring via perf events
+// Enhanced with RAPL power monitoring and JSON output
 
 #define _POSIX_C_SOURCE 199309L
 #define _DEFAULT_SOURCE
@@ -16,21 +16,21 @@
 #include <sys/syscall.h>
 #include <linux/perf_event.h>
 
-// Debug mode
+// Output file configuration
+#define OUTPUT_FILE "/tmp/igpu_monitor.json"
+#define OUTPUT_FILE_TMP "/tmp/igpu_monitor.json.tmp"
+
+// Debug mode - remove for production
 #ifdef DEBUG
 #define DBG_PRINT(fmt, ...) fprintf(stderr, "DEBUG: " fmt, ##__VA_ARGS__)
 #else
 #define DBG_PRINT(fmt, ...)
 #endif
-// Add after the includes section
-#define OUTPUT_FILE "/tmp/igpu_monitor.json"
-#define OUTPUT_FILE_TMP "/tmp/igpu_monitor.json.tmp"
 
 static volatile sig_atomic_t keep_running = 1;
 
 void signal_handler(int sig) {
     keep_running = 0;
-    printf("\nReceived signal %d, shutting down...\n", sig);
 }
 
 // perf_event_open syscall wrapper
@@ -67,14 +67,14 @@ const char *power_names[] = {
     "Package"
 };
 
-// Use the actual config values from your system
+// i915 configs
 static const unsigned long i915_configs[] = {
-    0x0,      // Render engine - from rcs0-busy
-    0x1000,   // Blitter engine - from bcs0-busy
-    0x2000,   // Video engine - from vcs0-busy
+    0x0,      // Render
+    0x1000,   // Blitter
+    0x2000,   // Video
 };
 
-// Power event configs
+// Power event configs from your system
 static const unsigned long long power_configs[] = {
     0x04,  // GPU energy
     0x02,  // Package energy
@@ -89,14 +89,39 @@ static struct timespec last_time;
 static int power_fds[POWER_MAX] = {-1, -1};
 static unsigned long long last_energy[POWER_MAX] = {0};
 static double power_watts[POWER_MAX] = {0.0};
-static const double power_scale = 2.3283064365386962890625e-10; // Joules scale
+static const double power_scale = 2.3283064365386962890625e-10;
 
-// Get power PMU type
+// Write metrics to JSON file
+static void write_json_output(int utilizations[ENGINE_MAX], double power[POWER_MAX]) {
+    FILE *fp = fopen(OUTPUT_FILE_TMP, "w");
+    if (!fp) {
+        return;
+    }
+
+    time_t now = time(NULL);
+
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"timestamp\": %ld,\n", now);
+    fprintf(fp, "  \"engines\": {\n");
+    fprintf(fp, "    \"Render\": %d,\n", utilizations[ENGINE_RENDER]);
+    fprintf(fp, "    \"Blitter\": %d,\n", utilizations[ENGINE_BLITTER]);
+    fprintf(fp, "    \"Video\": %d\n", utilizations[ENGINE_VIDEO]);
+    fprintf(fp, "  },\n");
+    fprintf(fp, "  \"power\": {\n");
+    fprintf(fp, "    \"GPU\": %.2f,\n", power[POWER_GPU]);
+    fprintf(fp, "    \"Package\": %.2f\n", power[POWER_PKG]);
+    fprintf(fp, "  }\n");
+    fprintf(fp, "}\n");
+
+    fclose(fp);
+
+    // Atomic rename to prevent partial reads
+    rename(OUTPUT_FILE_TMP, OUTPUT_FILE);
+}
+
 static int get_power_pmu_type(void) {
     FILE *fp = fopen("/sys/bus/event_source/devices/power/type", "r");
-    if (!fp) {
-        return -1;
-    }
+    if (!fp) return -1;
 
     int pmu_type;
     if (fscanf(fp, "%d", &pmu_type) != 1) {
@@ -108,20 +133,14 @@ static int get_power_pmu_type(void) {
     return pmu_type;
 }
 
-// Initialize power monitoring
 static int init_power_monitoring(void) {
     struct perf_event_attr attr;
     int i;
 
-    printf("Initializing RAPL power monitoring...\n");
-
     int pmu_type = get_power_pmu_type();
     if (pmu_type < 0) {
-        printf("⚠ Power PMU not available\n");
         return -1;
     }
-
-    printf("Power PMU type: %d\n", pmu_type);
 
     for (i = 0; i < POWER_MAX; i++) {
         memset(&attr, 0, sizeof(attr));
@@ -138,22 +157,14 @@ static int init_power_monitoring(void) {
         if (fd >= 0) {
             power_fds[i] = fd;
             read(fd, &last_energy[i], sizeof(last_energy[i]));
-            printf("✓ %s power: config=0x%llx, fd=%d\n",
-                   power_names[i], power_configs[i], fd);
-        } else {
-            printf("⚠ %s power open failed: %s (config=0x%llx, type=%d)\n",
-                   power_names[i], strerror(errno), power_configs[i], pmu_type);
         }
     }
 
     return (power_fds[POWER_GPU] >= 0 || power_fds[POWER_PKG] >= 0) ? 0 : -1;
 }
 
-// Update power readings
 static void update_power_readings(double time_delta_sec) {
-    int i;
-
-    for (i = 0; i < POWER_MAX; i++) {
+    for (int i = 0; i < POWER_MAX; i++) {
         if (power_fds[i] < 0) {
             power_watts[i] = 0.0;
             continue;
@@ -165,15 +176,12 @@ static void update_power_readings(double time_delta_sec) {
             continue;
         }
 
-        // Handle wrap
         if (current_energy < last_energy[i]) {
             last_energy[i] = current_energy;
             continue;
         }
 
         unsigned long long energy_delta = current_energy - last_energy[i];
-
-        // Scale converts raw counter to joules, then divide by time for watts
         double energy_joules = energy_delta * power_scale;
         power_watts[i] = energy_joules / time_delta_sec;
         last_energy[i] = current_energy;
@@ -183,37 +191,11 @@ static void update_power_readings(double time_delta_sec) {
     }
 }
 
-// Discover available i915 events
-static void discover_i915_events(void) {
-    printf("=== i915 PMU Discovery ===\n");
-
-    FILE *type_file = fopen("/sys/bus/event_source/devices/i915/type", "r");
-    if (!type_file) {
-        printf("i915 PMU not available\n");
-        return;
-    }
-
-    int pmu_type;
-    if (fscanf(type_file, "%d", &pmu_type) != 1) {
-        fclose(type_file);
-        return;
-    }
-
-    fclose(type_file);
-    printf("i915 PMU type: %d\n", pmu_type);
-    printf("=======================\n\n");
-}
-
-// Initialize perf events
 static int init_perf_events(void) {
     struct perf_event_attr attr;
-    int i;
-
-    discover_i915_events();
 
     FILE *type_file = fopen("/sys/bus/event_source/devices/i915/type", "r");
     if (!type_file) {
-        fprintf(stderr, "ERROR: i915 PMU not found\n");
         return -1;
     }
 
@@ -223,8 +205,6 @@ static int init_perf_events(void) {
         return -1;
     }
     fclose(type_file);
-
-    printf("Initializing i915 PMU counters (type %d)...\n", pmu_type);
 
     memset(&attr, 0, sizeof(attr));
     attr.type = pmu_type;
@@ -234,19 +214,11 @@ static int init_perf_events(void) {
     attr.exclude_hv = 1;
     attr.exclude_idle = 1;
 
-    for (i = 0; i < ENGINE_MAX; i++) {
+    for (int i = 0; i < ENGINE_MAX; i++) {
         attr.config = i915_configs[i];
         int fd = perf_event_open(&attr, -1, 0, -1, 0);
 
         if (fd < 0) {
-            fprintf(stderr, "ERROR: perf_event_open for %s failed: %s\n",
-                   engine_names[i], strerror(errno));
-            if (errno == EACCES) {
-                fprintf(stderr, "\n=== PERMISSION SOLUTIONS ===\n");
-                fprintf(stderr, "sudo setcap cap_perfmon=ep ./igpu-collector\n");
-                fprintf(stderr, "============================\n");
-            }
-
             for (int j = 0; j < i; j++) {
                 if (perf_fds[j] >= 0) close(perf_fds[j]);
             }
@@ -254,23 +226,21 @@ static int init_perf_events(void) {
         }
 
         perf_fds[i] = fd;
-        printf("✓ %s engine counter: fd=%d\n", engine_names[i], fd);
     }
 
-    for (i = 0; i < ENGINE_MAX; i++) {
+    for (int i = 0; i < ENGINE_MAX; i++) {
         if (perf_fds[i] >= 0) {
             ioctl(perf_fds[i], PERF_EVENT_IOC_ENABLE, 0);
         }
     }
 
     clock_gettime(CLOCK_MONOTONIC, &last_time);
-    for (i = 0; i < ENGINE_MAX; i++) {
+    for (int i = 0; i < ENGINE_MAX; i++) {
         if (perf_fds[i] >= 0) {
             read(perf_fds[i], &last_counts[i], sizeof(last_counts[i]));
         }
     }
 
-    printf("All PMU counters initialized\n");
     return 0;
 }
 
@@ -305,6 +275,8 @@ static void calculate_utilization(unsigned long current_counts[ENGINE_MAX],
             if (utilizations[i] < 0) utilizations[i] = 0;
             if (utilizations[i] > 100) utilizations[i] = 100;
             last_counts[i] = current_counts[i];
+            DBG_PRINT("%s: count=%lu, delta=%lu, util=%d%%\n",
+                     engine_names[i], current_counts[i], count_delta, utilizations[i]);
         }
     }
 
@@ -312,7 +284,6 @@ static void calculate_utilization(unsigned long current_counts[ENGINE_MAX],
 }
 
 static void cleanup(void) {
-    printf("\nCleaning up...\n");
     for (int i = 0; i < ENGINE_MAX; i++) {
         if (perf_fds[i] >= 0) {
             close(perf_fds[i]);
@@ -325,35 +296,10 @@ static void cleanup(void) {
             power_fds[i] = -1;
         }
     }
+    unlink(OUTPUT_FILE);
 }
-static void write_json_output(int utilizations[ENGINE_MAX], double power[POWER_MAX]) {
-    FILE *fp = fopen(OUTPUT_FILE_TMP, "w");
-    if (!fp) {
-        return;
-    }
 
-    fprintf(fp, "{\n");
-    fprintf(fp, "  \"timestamp\": %ld,\n", time(NULL));
-    fprintf(fp, "  \"engines\": {\n");
-    fprintf(fp, "    \"Render\": %d,\n", utilizations[ENGINE_RENDER]);
-    fprintf(fp, "    \"Blitter\": %d,\n", utilizations[ENGINE_BLITTER]);
-    fprintf(fp, "    \"Video\": %d\n", utilizations[ENGINE_VIDEO]);
-    fprintf(fp, "  },\n");
-    fprintf(fp, "  \"power\": {\n");
-    fprintf(fp, "    \"GPU\": %.2f,\n", power[POWER_GPU]);
-    fprintf(fp, "    \"Package\": %.2f\n", power[POWER_PKG]);
-    fprintf(fp, "  }\n");
-    fprintf(fp, "}\n");
-
-    fclose(fp);
-
-    // Atomic rename
-    rename(OUTPUT_FILE_TMP, OUTPUT_FILE);
-}
 int main(void) {
-    printf("=== Intel GPU + Power Monitor (Enhanced) ===\n");
-    printf("GPU Engine Utilization + RAPL Power via Perf\n\n");
-
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
     atexit(cleanup);
@@ -364,10 +310,7 @@ int main(void) {
 
     init_power_monitoring();
 
-    printf("\nCollecting metrics at 1Hz (Ctrl+C to stop)\n");
-    printf("Render | Blitter | Video | GPU Power | CPU Pkg Power\n");
-    printf("-------|---------|-------|-----------|---------------\n");
-
+    // Daemon mode - no console output
     while (keep_running) {
         unsigned long current_counts[ENGINE_MAX];
         int utilizations[ENGINE_MAX] = {0};
@@ -378,19 +321,9 @@ int main(void) {
         if (read_counters(current_counts) == 0) {
             calculate_utilization(current_counts, utilizations, &time_delta_sec);
             update_power_readings(time_delta_sec);
-
-            printf("\r%3d%% | %3d%% | %3d%% | %6.2fW | %6.2fW     ",
-                   utilizations[ENGINE_RENDER],
-                   utilizations[ENGINE_BLITTER],
-                   utilizations[ENGINE_VIDEO],
-                   power_watts[POWER_GPU],
-                   power_watts[POWER_PKG]);
-            // In main(), inside the while loop, after the printf, add:
             write_json_output(utilizations, power_watts);
-            fflush(stdout);
         }
     }
 
-    printf("\nStopped\n");
     return 0;
 }
