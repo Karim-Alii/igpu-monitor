@@ -53,15 +53,15 @@ Intel UHD Graphics 620 (Coffee Lake)
 Kernel 6.8+ with i915 driver
 
 ## 🛠️ Future Plans
-systemd socket activation (zero-polling IPC)
+- **systemd socket activation** (zero-polling IPC)
 
-Shared memory ring buffer
+- **Shared memory ring buffer**
 
-Configuration file support
+- **Configuration file support**
 
-Clickable popup with graphs
+- **Clickable popup with graphs**
 
-Multi-GPU support
+- **Multi-GPU support**
 
 ## 📊 Performance
 text
@@ -106,5 +106,6 @@ MIT License - Free to use, modify, and distribute.
 
 ⭐ Star this repo if you found it useful!
 🔔 Watch for updates (socket IPC, graphs, etc.)
+
 
 
