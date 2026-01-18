@@ -87,7 +87,7 @@ sudo cp systemd/igpu-monitor.service /etc/systemd/system/
 sudo systemctl enable --now igpu-monitor.service
 ```
 ### 🎓 Credits
-Built by karim-ali - Junior QA/Test Automation Engineer specializing in system performance optimization.
+Built by karim-ali - Junior QA/Test Automation Engineer
 
 Deep dive into:
 
@@ -106,6 +106,7 @@ MIT License - Free to use, modify, and distribute.
 
 ⭐ Star this repo if you found it useful!
 🔔 Watch for updates (socket IPC, graphs, etc.)
+
 
 
 
