@@ -1,4 +1,7 @@
 .igpu-monitor-label {
-    font-weight: normal;
-    padding: 0 8px;
+    font-family: 'Ubuntu Mono', 'Monospace', monospace;
+    font-size: 11pt;
+    font-weight: bold;
+    color: #00ff00; /* Neon green for that 'telemetry' look */
+    margin: 0 6px;
 }

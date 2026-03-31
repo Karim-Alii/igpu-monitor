@@ -1,7 +1,8 @@
 {
   "uuid": "intel-gpu@local.test",
   "name": "Intel GPU Monitor",
-  "description": "Display Intel GPU utilization and power consumption",
-  "shell-version": ["42", "43", "44", "45", "46"],
-  "version": 1
+  "description": "Real-time iGPU and Power monitoring via Shared Memory IPC",
+  "shell-version": [ "45", "46", "47" ],
+  "url": "https://github.com/Karim-Alii/igpu-monitor",
+  "version": 2
 }

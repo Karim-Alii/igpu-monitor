@@ -1,33 +1,38 @@
 #!/bin/bash
 set -e
 
-echo "Installing igpu-collector daemon..."
+# Path detection using absolute project root
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
-# Build if needed
-if [ ! -f "cmake-build-debug/src/collector/igpu-collector" ]; then
-    echo "Building project..."
-    cmake -B cmake-build-debug -S .
-    cmake --build cmake-build-debug --clean-first
-fi
+echo "🚀 Starting Production Deployment of igpu-monitor daemon..."
 
-# --- Update this section in your script ---
+# 1. Navigate to root and build
+cd "$PROJECT_ROOT"
+echo "Building modular project..."
+cmake -B cmake-build-debug -S .
+cmake --build cmake-build-debug --clean-first
 
-# Stop the service if it's already running to release the file lock
-echo "Stopping existing daemon..."
+# 2. Stop existing service to release file locks
+echo "Stopping existing service..."
 sudo systemctl stop igpu-monitor.service || true
 
-# Install binary
-echo "Copying new binary..."
-sudo cp cmake-build-debug/src/collector/igpu-collector /usr/local/bin/
+# 3. Install the binary to system path
+echo "Installing binary to /usr/local/bin/..."
+sudo cp cmake-build-debug/igpu-collector /usr/local/bin/
 sudo chmod 755 /usr/local/bin/igpu-collector
 
-# Set capabilities (Crucial for perf_event access)
+# 4. Apply Linux Capabilities (The 'Superpowers')
+# Allows the daemon to read PMU counters without running as root
+echo "Applying cap_perfmon permissions..."
 sudo setcap cap_perfmon=ep /usr/local/bin/igpu-collector
-# Install systemd service
+
+# 5. Install and refresh Systemd configuration
+echo "Configuring systemd service..."
 sudo cp systemd/igpu-monitor.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable igpu-monitor.service
 sudo systemctl start igpu-monitor.service
 
-echo "✓ Daemon installed and started"
+echo "✓ Deployment Successful."
 systemctl status igpu-monitor.service --no-pager

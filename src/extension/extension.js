@@ -2,6 +2,7 @@ import St from 'gi://St';
 import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import Gio from 'gi://Gio'; // Added Gio for robust binary I/O
 
 const SHM_PATH = '/dev/shm/igpu_telemetry';
 
@@ -27,32 +28,42 @@ export default class Extension {
         });
         this._updateLabel();
     }
-
     _updateLabel() {
         try {
-            let [success, contents] = GLib.file_get_contents(SHM_PATH);
-            if (!success || !contents || contents.length < 32) return;
+            // 1. Use Gio for atomic binary read of the SHM file
+            let file = Gio.File.new_for_path(SHM_PATH);
+            let [success, contents] = file.load_contents(null);
 
-            let view = new DataView(contents.buffer);
+            if (!success || contents.length < 64) {
+                this._label.set_text('GPU: waiting...');
+                return;
+            }
+
+            // GJS Specific: Ensure we wrap the bytes correctly for DataView
+            let view = new DataView(contents.buffer, contents.byteOffset, contents.byteLength);
             let render, video, gpuPower, pkgPower;
             let consistent = false;
 
-            // Target 4: Sequence Lock Retry Loop (Atomic Read)
-            for (let i = 0; i < 3; i++) {
-                let seq1 = view.getUint32(0, true); // Read start sequence
+            // 2. Version Check (Offset 0)
+            let daemonVersion = view.getUint32(0, true);
+            if (daemonVersion !== 1) {
+                this._label.set_text('GPU: ver mismatch');
+                return;
+            }
 
-                // If sequence is odd, the C daemon is currently writing
+            // 3. Seqlock Retry Loop (Offset 4)
+            for (let i = 0; i < 3; i++) {
+                let seq1 = view.getUint32(4, true);
                 if (seq1 % 2 !== 0) continue;
 
-                // New Binary Offsets (matching our 56-byte C struct)
-                render = view.getUint32(4, true);
-                video = view.getUint32(12, true);
-                let gpuMW = view.getUint32(16, true);
-                let pkgMW = view.getUint32(20, true);
+                // Offsets based on telemetry.h: Render(8), Blitter(12), Video(16), GPU(20), PKG(24)
+                render   = view.getUint32(8, true);
+                video    = view.getUint32(16, true);
+                let gpuMW = view.getUint32(20, true);
+                let pkgMW = view.getUint32(24, true);
 
-                let seq2 = view.getUint32(0, true); // Read end sequence
+                let seq2 = view.getUint32(4, true);
 
-                // If sequences match, the data is stable (No Tearing)
                 if (seq1 === seq2) {
                     gpuPower = gpuMW / 1000.0;
                     pkgPower = pkgMW / 1000.0;
@@ -62,10 +73,15 @@ export default class Extension {
             }
 
             if (consistent) {
-                this._label.set_text(`3D: ${render}% | Video: ${video}% | GPU: ${gpuPower.toFixed(2)}W | Pkg: ${pkgPower.toFixed(2)}W`);
+                // Safety: Clamp metrics to 100% to fix the "214%" ghost readings
+                let r = Math.min(render, 100);
+                let v = Math.min(video, 100);
+                this._label.set_text(`3D: ${r}% | Video: ${v}% | GPU: ${gpuPower.toFixed(2)}W | Pkg: ${pkgPower.toFixed(2)}W`);
             }
         } catch (e) {
             this._label.set_text('GPU: error');
+            // Log the specific error to the system journal for debugging
+            console.error(`igpu-monitor error: ${e.message}`);
         }
     }
 

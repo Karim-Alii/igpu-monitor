@@ -1,20 +1,20 @@
-cmake_minimum_required(VERSION 3.16)
-project(igpu_monitor C)
+cmake_minimum_required(VERSION 3.10)
+project(igpu-monitor C)
 
-# C99 for maximum compatibility
 set(CMAKE_C_STANDARD 99)
-set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Essential system programming flags
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -D_GNU_SOURCE")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_POSIX_C_SOURCE=200112L")
+# Include the directory for telemetry.h
+include_directories(include src/collector)
 
-# Debug configuration
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -O0 -fno-omit-frame-pointer")
-    add_compile_definitions(DEBUG=1)
-else()
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2")
-endif()
+# Define the daemon executable using all three source files
+add_executable(igpu-collector
+        src/collector/main.c
+        src/collector/pmu.c
+        src/collector/power.c
+)
 
-add_subdirectory(src/collector)
+# Link necessary Linux libraries
+target_link_libraries(igpu-collector rt pthread m)
+
+# Installation rule
+install(TARGETS igpu-collector DESTINATION /usr/local/bin)
